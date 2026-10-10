@@ -1,0 +1,17 @@
+{
+  "name": "papervault-cloud",
+  "version": "4.0.0",
+  "private": true,
+  "description": "PaperVault on Vercel + Supabase + Cloudflare R2",
+  "scripts": {
+    "dev": "node --env-file=.env dev.js"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.700.0",
+    "@aws-sdk/s3-request-presigner": "^3.700.0",
+    "express": "^4.21.0",
+    "jsonwebtoken": "^9.0.2",
+    "pg": "^8.13.0"
+  }
+}
