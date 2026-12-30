@@ -30,29 +30,89 @@ function view(html, raw = false) {
 }
 const fail = (e) => view(`<div class="msg err" role="alert">${esc(e.message)}</div>`);
 
-const card = (p) => `<a class="card" href="#/paper/${p.id}">
-  <span class="tag">${esc(config.levels.length > 1 ? LEVELS[p.level] : (p.faculty || 'University'))}</span><h3>${esc(p.title)}</h3>
-  <p class="meta"><span>${esc(p.subject)}</span><span>${p.year}</span>${p.institution ? `<span>${esc(p.institution)}</span>` : ''}</p></a>`;
+/* ---------- Saved papers (kept in this browser only) ---------- */
+const SAVED_KEY = 'pv_saved';
+const getSaved = () => { try { const v = JSON.parse(localStorage.getItem(SAVED_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (_) { return []; } };
+const isSaved = (id) => getSaved().some((p) => p.id === Number(id));
+function updateSavedBadge() {
+  const n = getSaved().length, el = document.getElementById('savedCount');
+  if (el) { el.textContent = n; el.hidden = !n; }
+}
+function toggleSaved(p) {
+  const list = getSaved(), i = list.findIndex((x) => x.id === Number(p.id));
+  if (i >= 0) list.splice(i, 1);
+  else list.unshift({ id: Number(p.id), title: p.title, faculty: p.faculty, subject: p.subject, year: p.year, level: p.level, institution: p.institution || '' });
+  try { localStorage.setItem(SAVED_KEY, JSON.stringify(list.slice(0, 100))); } catch (_) { /* storage blocked */ }
+  updateSavedBadge();
+  return i < 0;
+}
+
+/* ---------- Cards and rows ---------- */
+const seen = new Map();
+const tone = (f) => 't' + (Math.max(0, config.faculties.indexOf(f)) % 8);
+const card = (p) => {
+  seen.set(Number(p.id), p);
+  const on = isSaved(p.id);
+  return `<article class="card ${tone(p.faculty)}">
+  <a class="cardlink" href="#/paper/${p.id}">
+    <div class="cover"><span class="yr">${p.year}</span><span class="cu">${esc(p.subject)}</span></div>
+    <div class="cbody"><h3>${esc(p.title)}</h3>
+    <p class="meta"><span>${esc(config.levels.length > 1 ? LEVELS[p.level] : (p.faculty || 'University'))}</span>${p.downloads != null ? `<span>${p.downloads} download${p.downloads === 1 ? '' : 's'}</span>` : ''}</p></div>
+  </a>
+  <button class="save${on ? ' on' : ''}" type="button" data-save="${p.id}" aria-pressed="${on}" aria-label="Save this paper">${on ? '&#9829;' : '&#9825;'}</button>
+</article>`;
+};
+const row = (title, papers, more) => `<section class="rowsec">
+  <div class="rowhead"><h2>${esc(title)}</h2>${more ? `<a class="more" href="${more}">View more</a>` : ''}</div>
+  <div class="rowwrap"><button class="arr l" type="button" data-scroll="-1" aria-label="Scroll left">&#8249;</button>
+  <div class="rail">${papers.map(card).join('')}</div>
+  <button class="arr r" type="button" data-scroll="1" aria-label="Scroll right">&#8250;</button></div></section>`;
+const waUrl = (text) => 'https://wa.me/?text=' + encodeURIComponent(text);
+
+document.addEventListener('click', (e) => {
+  const s = e.target.closest('button[data-save]');
+  if (s) {
+    const p = seen.get(Number(s.dataset.save)); if (!p) return;
+    const on = toggleSaved(p);
+    s.classList.toggle('on', on); s.setAttribute('aria-pressed', String(on)); s.innerHTML = on ? '&#9829;' : '&#9825;';
+    toast(on ? 'Saved to your list' : 'Removed from your list');
+    if (location.hash.startsWith('#/saved')) savedPage();
+    return;
+  }
+  const a = e.target.closest('button[data-scroll]');
+  if (a) { const rail = a.parentElement.querySelector('.rail'); rail.scrollBy({ left: Number(a.dataset.scroll) * rail.clientWidth * 0.85, behavior: 'smooth' }); }
+});
 
 /* ---------- Pages ---------- */
 async function home() {
+  const saved = getSaved();
+  const shareText = 'Past papers for university students, free: ' + location.origin;
   view(`<section class="hero"><div class="wrap">
-    <h1>University past papers, filed by faculty, course and year.</h1>
-    <p>Free for every student. Search the vault, or add a paper you have.</p>
-    <form class="search" id="hs"><input name="q" aria-label="Search papers" placeholder="Search a subject, school or title"><button>Search</button></form>
-    <nav class="tabs" aria-label="Browse by level">${(config.levels.length > 1 ? config.levels.map((k) => ['level', k, LEVELS[k]]) : config.faculties.map((f) => ['faculty', f, f])).map(([n, v, l]) => `<a href="#/browse?${n}=${encodeURIComponent(v)}">${esc(l.replace(' and ', ' & '))}</a>`).join('')}</nav>
+    <p class="kicker">Free for university students</p>
+    <h1>Find the past paper you need before exam day.</h1>
+    <form class="search" id="hs"><input name="q" aria-label="Search papers" placeholder="Search a course unit, title or university"><button>Search</button></form>
+    <div class="chips" aria-label="Browse by faculty">${config.faculties.map((f) => `<a class="chip" href="#/browse?faculty=${encodeURIComponent(f)}">${esc(f.replace(' and ', ' & '))}</a>`).join('')}</div>
   </div></section>
-  <div class="wrap page"><h2>Recently added</h2><div id="recent" class="grid"></div></div>`, true);
+  <div class="wrap page"><div id="rows"><div class="empty">Loading papers…</div></div>
+    <div class="sharebar"><span>Know someone with an exam coming up?</span>
+    <a class="btn wa" target="_blank" rel="noopener" href="${esc(waUrl(shareText))}">Share on WhatsApp</a></div></div>`, true);
   document.getElementById('hs').onsubmit = (e) => {
     e.preventDefault();
     location.hash = '#/browse?' + new URLSearchParams({ q: e.target.q.value.trim() });
   };
   try {
-    const d = await api('/api/papers');
-    document.getElementById('recent').innerHTML = d.papers.length
-      ? d.papers.slice(0, 6).map(card).join('')
-      : '<div class="empty" style="grid-column:1/-1">The vault is empty. <a href="#/upload">Upload the first paper.</a></div>';
-  } catch (e) { document.getElementById('recent').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+    const [recent, ...byFaculty] = await Promise.all([
+      api('/api/papers'),
+      ...config.faculties.map((f) => api('/api/papers?faculty=' + encodeURIComponent(f))),
+    ]);
+    let html = '';
+    if (saved.length) html += row('Your saved papers', saved.slice(0, 12), '#/saved');
+    if (recent.papers.length) html += row('Recently added', recent.papers, '#/browse');
+    config.faculties.forEach((f, i) => {
+      if (byFaculty[i].papers.length) html += row(f, byFaculty[i].papers, '#/browse?faculty=' + encodeURIComponent(f));
+    });
+    document.getElementById('rows').innerHTML = html || '<div class="empty">The vault is empty. <a href="#/upload">Upload the first paper.</a></div>';
+  } catch (e) { document.getElementById('rows').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
 }
 
 async function browse() {
@@ -90,6 +150,8 @@ async function browse() {
 async function detail(id) {
   try {
     const p = await api('/api/papers/' + id);
+    seen.set(Number(p.id), p);
+    const share = `${p.title} (${p.subject}, ${p.year}) on PaperVault (Uni): ${location.origin}/#/paper/${p.id}`;
     view(`<a href="#/browse">Back to papers</a>
     <h1 style="margin-top:1rem">${esc(p.title)}</h1>
     <div class="facts">${config.levels.length > 1 ? `<span><b>${esc(LEVELS[p.level])}</b></span>` : ''}${p.faculty ? `<span><b>${esc(p.faculty)}</b></span>` : ''}<span><b>${esc(p.subject)}</b></span><span>Year <b>${p.year}</b></span>
@@ -97,9 +159,22 @@ async function detail(id) {
       <span>Added ${fmtDate(p.created_at)}</span></div>
     ${p.status !== 'approved' ? `<div class="msg err">This paper is ${esc(p.status)} and only visible to admins.</div>` : ''}
     ${p.description ? `<p>${esc(p.description)}</p>` : ''}
-    <a class="btn" href="/api/papers/${p.id}/file?download=1">Download PDF</a>
+    <div class="actions"><a class="btn" href="/api/papers/${p.id}/file?download=1">Download PDF</a>
+      <button class="ghost" id="sv" type="button"></button>
+      <a class="btn wa" target="_blank" rel="noopener" href="${esc(waUrl(share))}">Share on WhatsApp</a></div>
     <iframe class="pdf" title="Preview of ${esc(p.title)}" src="/api/papers/${p.id}/file#view=FitH"></iframe>`);
+    const sv = document.getElementById('sv');
+    const paint = () => { sv.textContent = isSaved(p.id) ? 'Saved (tap to remove)' : 'Save paper'; };
+    paint();
+    sv.onclick = () => { const on = toggleSaved(p); paint(); toast(on ? 'Saved to your list' : 'Removed from your list'); };
   } catch (e) { fail(e); }
+}
+
+function savedPage() {
+  const list = getSaved();
+  view(`<h1>Saved papers</h1><p class="meta">Kept in this browser only. Clearing your browser data removes them.</p>
+  ${list.length ? `<div class="grid" style="margin-top:1.25rem">${list.map(card).join('')}</div>`
+    : '<div class="empty" style="margin-top:1.25rem">Nothing saved yet. Tap the heart on any paper to keep it here. <a href="#/browse">Browse papers</a></div>'}`);
 }
 
 function uploadPage() {
@@ -191,10 +266,13 @@ function loginView() {
 }
 
 /* ---------- Router ---------- */
-const routes = [[/^#\/?$/, home], [/^#\/browse/, browse], [/^#\/paper\/(\d+)/, detail], [/^#\/upload/, uploadPage], [/^#\/admin/, admin]];
+const routes = [[/^#\/?$/, home], [/^#\/browse/, browse], [/^#\/paper\/(\d+)/, detail], [/^#\/saved/, savedPage], [/^#\/upload/, uploadPage], [/^#\/admin/, admin]];
 function route() {
   app.onclick = null;
   const h = location.hash || '#/';
+  updateSavedBadge();
+  const base = '#/' + (h.split('?')[0].split('/')[1] || '');
+  document.querySelectorAll('.bar nav a:not(.btn)').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === (base === '#/paper' ? '#/browse' : base)));
   for (const [re, fn] of routes) { const m = h.match(re); if (m) return fn(...m.slice(1)); }
   view('<h1>Page not found</h1><p><a href="#/">Go to the home page</a></p>');
 }
